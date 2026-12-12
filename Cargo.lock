@@ -138,7 +138,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "iced-x86",
  "paste",
- "petgraph",
  "regalloc2 0.15.2",
  "rustc-hash",
  "smallvec",

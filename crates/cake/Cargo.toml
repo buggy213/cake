@@ -10,7 +10,6 @@ build = "build/build.rs"
 bit-set = { workspace = true }
 bitflags = { workspace = true }
 byteorder = { workspace = true }
-petgraph = { workspace = true }
 cake-re = { path = "../cake-re" }
 cake-util = { path = "../cake-util" }
 thiserror = { workspace = true }

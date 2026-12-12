@@ -1,18 +1,39 @@
 //! Register allocator interface. Uses a pull-based approach to query the IR through a set of traits,
-//! and a push-based approach to apply edits to the IR at the end
+//! and a push-based approach to apply edits to the IR at the end, similar to Cranelift's RegAlloc2
 
 use cake_util::{IndexVec, make_type_idx};
-use ::regalloc2::PRegSet;
 
 use crate::cir::Type;
 
-pub(crate) struct VReg(u32);
-pub(crate) struct PReg(u32);
+pub(crate) struct VReg {
+    class: u32,
+    id: u32
+}
+pub(crate) struct PReg {
+    class: u32,
+    id: u32
+}
 
 pub(crate) struct ProgramPoint(u32);
 
+/// A regalloc-induced move between one location and another. 
+/// Regalloc is guaranteed not to produce memory-to-memory moves
 pub(crate) enum Edit {
-
+    RegToStack {
+        program_point: u32,
+        src: PReg,
+        dst: SpillSlotRef
+    },
+    StackToReg {
+        program_point: u32,
+        src: SpillSlotRef,
+        dst: PReg
+    },
+    RegToReg {
+        program_point: u32,
+        src: PReg,
+        dst: PReg,
+    },
 }
 
 pub(crate) struct SpillSlot(Type);
@@ -30,16 +51,12 @@ pub(crate) trait RegisterAllocator {
 
 
 pub(crate) struct MachineEnv {
-    int_preferred_regset: PRegSet,
-    fp_preferred_regset: PRegSet,
+    int_preferred_regset: (),
+    fp_preferred_regset: (),
 
-    int_nonpreferred_regset: PRegSet,
-    fp_nonpreferred_regset: PRegSet,  
+    int_nonpreferred_regset: (),
+    fp_nonpreferred_regset: (),  
 }
 
 // Implementations of the register allocator
 pub(crate) mod basic_alloc;
-pub(crate) mod regalloc2;
-
-// Small cleanup pass to remove redundant copies after register allocation
-pub(crate) mod cleanup;
