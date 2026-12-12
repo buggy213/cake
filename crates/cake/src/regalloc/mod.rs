@@ -16,11 +16,13 @@ pub(crate) enum BlockTerminator {
     Return
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct VReg {
     class: u32,
     id: u32
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PReg {
     class: u32,
     id: u32
@@ -98,19 +100,23 @@ pub(crate) struct SpillSlot {
 }
 make_type_idx!(SpillSlotRef, SpillSlot);
 
+/// IR queries that serve as input to allocator. Most expect a slice of values, which may require
+/// some preprocessing on the IR to achieve
 
 pub(crate) trait AllocatorInput {
     fn block_terminator(&self, block: Block) -> BlockTerminator;
     fn block_successors(&self, block: Block) -> &[Block];
     fn block_preds(&self, block: Block) -> &[Block];
     
+    fn num_blocks(&self) -> usize;
     fn num_insts(&self, block: Block) -> usize;
+    fn block_insts(&self, block: Block) -> &[Inst];
 
     fn block_params(&self, block: Block) -> &[VReg];
     fn branch_params(&self, block: Block, succ: usize) -> &[VReg];
 
-    fn inst_operands(&self, block: Block, inst: Inst) -> &[Operand];
-    fn inst_clobbers(&self, block: Block, inst: Inst) -> PRegSet;
+    fn inst_operands(&self, inst: Inst) -> &[Operand];
+    fn inst_clobbers(&self, inst: Inst) -> PRegSet;
 }
 
 pub(crate) enum OperandAssignment {
@@ -143,10 +149,9 @@ pub(crate) struct MachineEnv {
 }
 
 pub(crate) trait RegisterAllocator {
-    fn allocate(x: impl AllocatorInput) -> AllocatorOutput;
+    fn allocate(f: &impl AllocatorInput) -> AllocatorOutput;
 }
 
 mod liveness;
-
 // Implementations of the register allocator
 pub(crate) mod basic_alloc;

@@ -16,14 +16,20 @@
 //! 
 //! It is used for testing and to bring up the register allocator interface
 
-use crate::regalloc::{AllocatorInput, AllocatorOutput, RegisterAllocator};
+use cake_util::IndexVec;
+use rustc_hash::FxHashMap;
+
+use crate::regalloc::{
+    AllocatorInput, AllocatorOutput, Block, Inst, RegisterAllocator, SpillSlotRef, VReg
+};
 
 struct BasicAllocator {
-
+    phi_slots: IndexVec<Block, Vec<SpillSlotRef>>,
+    dom_slots: FxHashMap<VReg, SpillSlotRef>
 }
 
 impl RegisterAllocator for BasicAllocator {
-    fn allocate(x: impl AllocatorInput) -> AllocatorOutput {
+    fn allocate(f: &impl AllocatorInput) -> AllocatorOutput {
         todo!()
     }
 }

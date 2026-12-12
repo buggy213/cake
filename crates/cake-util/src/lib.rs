@@ -228,3 +228,5 @@ macro_rules! add_additional_index {
 
 pub mod index_vec;
 pub use index_vec::{IndexVec, IndexSlice, Idx, SmallIndexVec};
+
+pub mod set_vec;
