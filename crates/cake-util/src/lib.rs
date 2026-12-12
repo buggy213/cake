@@ -20,6 +20,7 @@ impl Mul for RangeUInt {
 
 #[macro_export]
 macro_rules! make_type_idx {
+    // legacy type_idx
     ($type_idx_name:tt, $type_name:tt) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub(crate) struct $type_idx_name(u32);
@@ -114,6 +115,66 @@ macro_rules! make_type_idx {
 
         impl cake_util::Idx for $type_idx_name {}
     };
+
+    // new type_idx
+    // TODO: move all type_idx to this
+    ($type_idx_name:ident, $repr:ty, NEW) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub(crate) struct $type_idx_name($repr);
+
+        impl $type_idx_name {
+            pub(crate) fn from_push<V>(index_vec: &mut cake_util::IndexVec<$type_idx_name, V>, val: V) -> $type_idx_name {
+                let idx = $type_idx_name(index_vec.len() as $repr);
+                index_vec.push(val);
+                idx
+            }
+
+            pub(crate) fn from_push2<V, SmallArray: smallvec::Array<Item = V>>(
+                small_index_vec: &mut cake_util::SmallIndexVec<$type_idx_name, SmallArray>,
+                val: V
+            ) -> $type_idx_name {
+                let idx = $type_idx_name(small_index_vec.len() as $repr);
+                small_index_vec.push(val);
+                idx
+            }
+
+            pub(crate) fn get_inner(&self) -> usize {
+                self.0 as usize
+            }
+
+            pub(crate) fn enumerate<V>(slice: &$crate::IndexSlice<$type_idx_name, [V]>) -> impl Iterator<Item = ($type_idx_name, &V)> {
+                slice.iter().enumerate().map(|(i, x)| ($type_idx_name(i as $repr), x))
+            }
+
+            pub(crate) fn iter<V>(slice: &$crate::IndexSlice<$type_idx_name, [V]>) -> impl Iterator<Item = $type_idx_name> {
+                (0..slice.len()).map(|i| $type_idx_name(i as $repr))
+            }
+
+            #[cfg(test)]
+            pub(crate) fn new_for_test(id: u32) -> Self {
+                Self(id)
+            }
+
+            pub(crate) unsafe fn assume_valid(id: u32) -> Self {
+                Self(id)
+            }
+        }
+
+        // TODO: remove these impls, the whole point is that these are opaque (with clear escape hatches)
+        impl From<$type_idx_name> for usize {
+            fn from(value: $type_idx_name) -> Self {
+                value.0 as usize
+            }
+        }
+
+        impl From<usize> for $type_idx_name {
+            fn from(value: usize) -> Self {
+                $type_idx_name(value as u32)
+            }
+        }
+
+        impl cake_util::Idx for $type_idx_name {}
+    }
 }
 
 #[macro_export]

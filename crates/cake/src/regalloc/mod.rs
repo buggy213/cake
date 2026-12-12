@@ -1,62 +1,152 @@
 //! Register allocator interface. Uses a pull-based approach to query the IR through a set of traits,
-//! and a push-based approach to apply edits to the IR at the end, similar to Cranelift's RegAlloc2
+//! and a push-based approach to apply edits to the IR at the end, similar to Cranelift's RegAlloc2.
+//! The intent is that this makes it easier to retarget the register allocator.
+//! 
+//! The interface expects a basic-block CFG style intermediate representation
+
 
 use cake_util::{IndexVec, make_type_idx};
 
-use crate::cir::Type;
+make_type_idx!(Block, u32, NEW);
+make_type_idx!(Inst, u32, NEW);
+
+/// We model control flow as only branches (jumps count as single-target branches) and returns
+pub(crate) enum BlockTerminator {
+    Branch,
+    Return
+}
 
 pub(crate) struct VReg {
     class: u32,
     id: u32
 }
+
 pub(crate) struct PReg {
     class: u32,
     id: u32
 }
 
-pub(crate) struct ProgramPoint(u32);
+/// A bitset for multiple physical registers; currently this encoding limits us to <= 32 phys registers,
+/// which is enough for x86 (and probably most architectures?)
+pub(crate) struct PRegSet {
+    class: u32,
+    bits: u32
+}
+
+/// Where an operand is used relative to an instruction
+pub(crate) enum OperandPos {
+    Early,
+    Late
+}
+
+/// What kind of operand it is (use or def)
+pub(crate) enum OperandKind {
+    Use,
+    Def
+}
+
+/// Constraint on where the operand must live
+/// For many instructions, this will be `Reg`. However, when addressing mode permits, some instructions
+/// can cheaply read from the stack without an additional load instruction, so in the case that regalloc
+/// needs to spill something, it's best to allow this flexibility. 
+pub(crate) enum OperandConstraint {
+    Any,
+    Reg,
+    Stack,
+    Reuse(u32)
+}
+
+pub(crate) struct Operand {
+    pos: OperandPos,
+    kind: OperandKind,
+    vreg: VReg,
+    constraint: OperandConstraint
+}
+
+/// A unique location in the program. We use the common ordering scheme where the i-th instruction in a program
+/// is associated with two locations (2i, 2i+1).
+pub(crate) struct ProgramPoint {
+    block: u32,
+    point: u32
+}
 
 /// A regalloc-induced move between one location and another. 
 /// Regalloc is guaranteed not to produce memory-to-memory moves
 pub(crate) enum Edit {
     RegToStack {
-        program_point: u32,
+        program_point: ProgramPoint,
         src: PReg,
         dst: SpillSlotRef
     },
     StackToReg {
-        program_point: u32,
+        program_point: ProgramPoint,
         src: SpillSlotRef,
         dst: PReg
     },
     RegToReg {
-        program_point: u32,
+        program_point: ProgramPoint,
         src: PReg,
         dst: PReg,
     },
 }
 
-pub(crate) struct SpillSlot(Type);
+/// Spill slots are uniform per register class.
+/// This is somewhat wasteful at the moment, as it means all SSE registers need to spill 16 bytes, but
+/// dealing with register aliasing is kinda hard, so it's fine for now
+pub(crate) struct SpillSlot {
+    class: u32
+}
 make_type_idx!(SpillSlotRef, SpillSlot);
 
 
-pub(crate) struct RegisterAllocatorOutput {
-    spill_slots: IndexVec<SpillSlotRef, SpillSlot>,
+pub(crate) trait AllocatorInput {
+    fn block_terminator(&self, block: Block) -> BlockTerminator;
+    fn block_successors(&self, block: Block) -> &[Block];
+    fn block_preds(&self, block: Block) -> &[Block];
     
+    fn num_insts(&self, block: Block) -> usize;
+
+    fn block_params(&self, block: Block) -> &[VReg];
+    fn branch_params(&self, block: Block, succ: usize) -> &[VReg];
+
+    fn inst_operands(&self, block: Block, inst: Inst) -> &[Operand];
+    fn inst_clobbers(&self, block: Block, inst: Inst) -> PRegSet;
+}
+
+pub(crate) enum OperandAssignment {
+    Reg(PReg),
+    Stack(SpillSlotRef)
+}
+
+/// An assignment of where each operand ended up within the instructions in one block
+/// Optimized for linear traversal
+pub(crate) struct BlockAssignment {
+    // instruction i's operand j is placed in assignment_flat[indices[i]+j]
+    assignment_flat: Vec<OperandAssignment>,
+    indices: Vec<usize>,
+}
+
+pub(crate) struct AllocatorOutput {
+    spill_slots: IndexVec<SpillSlotRef, SpillSlot>,
+    assignments: Vec<BlockAssignment>,
+}
+
+/// Each register class is split into "preferred" and "nonpreferred" subsets; where possible,
+/// the register allocator will try to stick to the "preferred" subset. In practice, this is intended
+/// to be a cheap heuristic that guides regalloc to prefer callee-saved registers.
+pub(crate) struct MachineEnv {
+    int_preferred_regset: PRegSet,
+    fp_preferred_regset: PRegSet,
+
+    int_nonpreferred_regset: PRegSet,
+    fp_nonpreferred_regset: PRegSet,  
 }
 
 pub(crate) trait RegisterAllocator {
-    fn allocate(&mut self);
+    fn allocate(x: impl AllocatorInput) -> AllocatorOutput;
 }
 
-
-pub(crate) struct MachineEnv {
-    int_preferred_regset: (),
-    fp_preferred_regset: (),
-
-    int_nonpreferred_regset: (),
-    fp_nonpreferred_regset: (),  
-}
+mod liveness;
 
 // Implementations of the register allocator
 pub(crate) mod basic_alloc;

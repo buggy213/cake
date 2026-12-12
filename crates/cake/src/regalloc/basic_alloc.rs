@@ -16,14 +16,14 @@
 //! 
 //! It is used for testing and to bring up the register allocator interface
 
-use crate::regalloc::RegisterAllocator;
+use crate::regalloc::{AllocatorInput, AllocatorOutput, RegisterAllocator};
 
-struct BasicRegisterAllocator {
+struct BasicAllocator {
 
 }
 
-impl RegisterAllocator for BasicRegisterAllocator {
-    fn allocate(&mut self) {
+impl RegisterAllocator for BasicAllocator {
+    fn allocate(x: impl AllocatorInput) -> AllocatorOutput {
         todo!()
     }
 }

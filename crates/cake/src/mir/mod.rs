@@ -792,7 +792,7 @@ impl MachineInst {
         }
     }
 
-    /// How many edges in the CFG an instruction has
+    /// How many edges in the CFG an instruction is associated with (0 for non-terminator insts)
     pub(crate) fn num_edges(&self) -> usize {
         match self {
             MachineInst::Jmp { .. } | MachineInst::JmpWithParams { .. } => 1,
