@@ -10,8 +10,8 @@ use rustc_hash::FxHashSet;
 use crate::regalloc::{AllocatorInput, Block, OperandKind, VReg};
 
 pub(super) struct Liveness {
-    live_ins: IndexVec<Block, FxHashSet<VReg>>,
-    live_outs: IndexVec<Block, FxHashSet<VReg>>,
+    pub(super) live_ins: IndexVec<Block, FxHashSet<VReg>>,
+    pub(super) live_outs: IndexVec<Block, FxHashSet<VReg>>,
 }
 
 /// Computes the join for liveness analysis (live_out = union of all successor live_in's)

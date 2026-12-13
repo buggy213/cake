@@ -146,6 +146,10 @@ macro_rules! make_type_idx {
                 slice.iter().enumerate().map(|(i, x)| ($type_idx_name(i as $repr), x))
             }
 
+            pub(crate) fn enumerate_mut<V>(slice: &mut $crate::IndexSlice<$type_idx_name, [V]>) -> impl Iterator<Item = ($type_idx_name, &mut V)> {
+                slice.iter_mut().enumerate().map(|(i, x)| ($type_idx_name(i as $repr), x))
+            }
+
             pub(crate) fn iter<V>(slice: &$crate::IndexSlice<$type_idx_name, [V]>) -> impl Iterator<Item = $type_idx_name> {
                 (0..slice.len()).map(|i| $type_idx_name(i as $repr))
             }

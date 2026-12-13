@@ -18,30 +18,32 @@ pub(crate) enum BlockTerminator {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct VReg {
-    class: u32,
-    id: u32
+    pub(crate) class: u32,
+    pub(crate) id: u32
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PReg {
-    class: u32,
-    id: u32
+    pub(crate) class: u32,
+    pub(crate) id: u32
 }
 
 /// A bitset for multiple physical registers; currently this encoding limits us to <= 32 phys registers,
 /// which is enough for x86 (and probably most architectures?)
 pub(crate) struct PRegSet {
-    class: u32,
-    bits: u32
+    pub(crate) class: u32,
+    pub(crate) bits: u32
 }
 
 /// Where an operand is used relative to an instruction
+#[derive(Clone, Copy)]
 pub(crate) enum OperandPos {
     Early,
     Late
 }
 
 /// What kind of operand it is (use or def)
+#[derive(Clone, Copy)]
 pub(crate) enum OperandKind {
     Use,
     Def
@@ -51,42 +53,44 @@ pub(crate) enum OperandKind {
 /// For many instructions, this will be `Reg`. However, when addressing mode permits, some instructions
 /// can cheaply read from the stack without an additional load instruction, so in the case that regalloc
 /// needs to spill something, it's best to allow this flexibility. 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperandConstraint {
     Any,
     Reg,
     Stack,
+    Fixed(PReg),
     Reuse(u32)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Operand {
-    pos: OperandPos,
-    kind: OperandKind,
-    vreg: VReg,
-    constraint: OperandConstraint
+    pub(crate) pos: OperandPos,
+    pub(crate) kind: OperandKind,
+    pub(crate) vreg: VReg,
+    pub(crate) constraint: OperandConstraint
 }
 
-/// A unique location in the program. We use the common ordering scheme where the i-th instruction in a program
-/// is associated with two locations (2i, 2i+1).
-pub(crate) struct ProgramPoint {
-    block: u32,
-    point: u32
-}
+/// A unique location within a block. We use the common ordering scheme where the i-th instruction in a block
+/// is associated with 2i (before) and 2i+1 (after).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct BlockPoint(u32);
 
 /// A regalloc-induced move between one location and another. 
 /// Regalloc is guaranteed not to produce memory-to-memory moves
+#[derive(Clone)]
 pub(crate) enum Edit {
     RegToStack {
-        program_point: ProgramPoint,
+        point: BlockPoint,
         src: PReg,
         dst: SpillSlotRef
     },
     StackToReg {
-        program_point: ProgramPoint,
+        point: BlockPoint,
         src: SpillSlotRef,
         dst: PReg
     },
     RegToReg {
-        program_point: ProgramPoint,
+        point: BlockPoint,
         src: PReg,
         dst: PReg,
     },
@@ -96,12 +100,12 @@ pub(crate) enum Edit {
 /// This is somewhat wasteful at the moment, as it means all SSE registers need to spill 16 bytes, but
 /// dealing with register aliasing is kinda hard, so it's fine for now
 pub(crate) struct SpillSlot {
-    class: u32
+    pub(crate) class: u32
 }
 make_type_idx!(SpillSlotRef, SpillSlot);
 
 /// IR queries that serve as input to allocator. Most expect a slice of values, which may require
-/// some preprocessing on the IR to achieve
+/// some preprocessing on the IR to achieve. Note that branch_params should not overlap with operands
 
 pub(crate) trait AllocatorInput {
     fn block_terminator(&self, block: Block) -> BlockTerminator;
@@ -119,22 +123,36 @@ pub(crate) trait AllocatorInput {
     fn inst_clobbers(&self, inst: Inst) -> PRegSet;
 }
 
-pub(crate) enum OperandAssignment {
+#[derive(Clone, Copy)]
+pub(crate) enum OperandLocation {
     Reg(PReg),
     Stack(SpillSlotRef)
 }
 
 /// An assignment of where each operand ended up within the instructions in one block
 /// Optimized for linear traversal
+#[derive(Clone)]
 pub(crate) struct BlockAssignment {
     // instruction i's operand j is placed in assignment_flat[indices[i]+j]
-    assignment_flat: Vec<OperandAssignment>,
-    indices: Vec<usize>,
+    pub(crate) assignment_flat: Vec<OperandLocation>,
+    pub(crate) indices: Vec<usize>,
+}
+
+impl BlockAssignment {
+    pub(super) fn new() -> BlockAssignment {
+        BlockAssignment { assignment_flat: vec![], indices: vec![] }
+    }
+
+    pub(super) fn add_assignments(&mut self, operand_assigns: impl ExactSizeIterator<Item = OperandLocation>) {
+        self.indices.push(self.assignment_flat.len());
+        self.assignment_flat.extend(operand_assigns);
+    }
 }
 
 pub(crate) struct AllocatorOutput {
-    spill_slots: IndexVec<SpillSlotRef, SpillSlot>,
-    assignments: Vec<BlockAssignment>,
+    pub(crate) spill_slots: IndexVec<SpillSlotRef, SpillSlot>,
+    pub(crate) assignments: IndexVec<Block, BlockAssignment>,
+    pub(crate) edits: IndexVec<Block, Vec<Edit>>,
 }
 
 /// Each register class is split into "preferred" and "nonpreferred" subsets; where possible,
