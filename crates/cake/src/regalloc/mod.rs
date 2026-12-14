@@ -16,6 +16,8 @@ pub(crate) enum BlockTerminator {
     Return
 }
 
+const MAX_CLASS: u32 = 4;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct VReg {
     pub(crate) class: u32,
@@ -30,20 +32,82 @@ pub(crate) struct PReg {
 
 /// A bitset for multiple physical registers; currently this encoding limits us to <= 32 phys registers,
 /// which is enough for x86 (and probably most architectures?)
+#[derive(Clone, Copy)]
 pub(crate) struct PRegSet {
     pub(crate) class: u32,
     pub(crate) bits: u32
 }
 
+impl PRegSet {
+    pub(super) fn empty(class: u32) -> PRegSet {
+        PRegSet { class, bits: 0 }
+    }
+
+    pub(super) fn add_preg(&mut self, preg: PReg) -> bool {
+        assert!(preg.class == self.class);
+
+        let already_present = (self.bits >> preg.id) & 1;
+        self.bits |= 1 << preg.id;
+        already_present == 0
+    }
+
+    pub(super) fn remove_preg(&mut self, preg: PReg) -> bool {
+        assert!(preg.class == self.class);
+
+        let already_present = (self.bits >> preg.id) & 1;
+        self.bits &= !(1 << preg.id);
+        already_present != 0
+    }
+
+    pub(super) fn contains_preg(self, preg: PReg) -> bool {
+        assert!(preg.class == self.class);
+
+        let already_present = (self.bits >> preg.id) & 1;
+        already_present != 0
+    }
+
+    pub(super) fn complement(self) -> Self {
+        PRegSet { class: self.class, bits: !self.bits }
+    }
+
+    pub(super) fn union(self, other: PRegSet) -> Self {
+        assert!(self.class == other.class);
+
+        PRegSet { class: self.class, bits: self.bits | other.bits }
+    }
+
+    pub(super) fn intersect(self, other: PRegSet) -> Self {
+        assert!(self.class == other.class);
+
+        PRegSet { class: self.class, bits: self.bits & other.bits }
+    }
+
+    pub(super) fn minus(self, other: PRegSet) -> Self {
+        assert!(self.class == other.class);
+
+        PRegSet { class: self.class, bits: self.bits & !other.bits }
+    }
+
+    pub(super) fn is_empty(self) -> bool {
+        self.bits == 0
+    }
+
+    pub(super) fn first(self) -> Option<PReg> {
+        let ctz = self.bits.trailing_zeros();
+        if ctz >= 32 { return None }
+        Some(PReg { class: self.class, id: ctz })
+    }
+}
+
 /// Where an operand is used relative to an instruction
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperandPos {
     Early,
     Late
 }
 
 /// What kind of operand it is (use or def)
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperandKind {
     Use,
     Def
@@ -120,7 +184,8 @@ pub(crate) trait AllocatorInput {
     fn branch_params(&self, block: Block, succ: usize) -> &[VReg];
 
     fn inst_operands(&self, inst: Inst) -> &[Operand];
-    fn inst_clobbers(&self, inst: Inst) -> PRegSet;
+    fn inst_int_clobbers(&self, inst: Inst) -> PRegSet;
+    fn inst_fp_clobbers(&self, inst: Inst) -> PRegSet;
 }
 
 #[derive(Clone, Copy)]
@@ -167,7 +232,7 @@ pub(crate) struct MachineEnv {
 }
 
 pub(crate) trait RegisterAllocator {
-    fn allocate(f: &impl AllocatorInput) -> AllocatorOutput;
+    fn allocate(f: &impl AllocatorInput, machine: MachineEnv) -> AllocatorOutput;
 }
 
 mod liveness;
