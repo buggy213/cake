@@ -26,7 +26,7 @@
 //! 
 //! It is used for testing and to bring up the register allocator interface
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Bound};
 
 use cake_util::{IndexVec, index_vec};
 use rustc_hash::FxHashMap;
@@ -204,158 +204,30 @@ impl BasicAllocator {
             early_def_used[operand_idx] = local_used || dom_used || phi_used;
         };
         let early_def_used = early_def_used;
+        
+        // "is this a reused operand? in other words, is this operand the target of a reuse constraint"
+        let mut reused: SmallVec<[bool; 8]> = smallvec![false; inst_operands.len()];
+        for operand in inst_operands {
+            if let OperandConstraint::Reuse(reuse_idx) = operand.constraint {
+                assert!(reuse_idx < inst_operands.len() as u32, "bad reuse constraint");
+                reused[reuse_idx as usize] = true;
+            }
+        }
+        let reused = reused;
 
-        macro_rules! asdf {
-            () => {
-                
-            };
+        // Eligible PReg's for allocation, each with an associated preference (lower = more preferred)
+        struct PRegPreferences {
+            eligible: PRegSet,
+            pref_val: [u32; 32],
         }
 
-        // 1. Stack constraints
-        let point = BlockPoint(inst_idx as u32 * 2);
-        for (idx, operand) in inst_operands.iter().enumerate() {
-            if operand.constraint != OperandConstraint::Stack { continue }
-            
-            let spill_result = spill(&mut self.spill_slots, ctx, operand.vreg);
-            if let SpillResult::NewSpill(src, dst) = spill_result {
-                block_edits.push(Edit::RegToStack { point, src, dst })
-            }
-
-            let stack_slot = spill_result.spill_slot();
-            operand_assigns[idx] = Some(OperandLocation::Stack(stack_slot));
-        }
-
-        // sets to track which registers have been allocated for operands of this instruction
-        // late sets are initialized with the clobber set
-        let mut fixed_int_early = PRegSet::empty(0);
-        let mut fixed_fp_early = PRegSet::empty(1);
-        let mut fixed_int_late = PRegSet::empty(0);
-        let mut fixed_fp_late = PRegSet::empty(1);
-
-        fixed_int_late = PRegSet::union(fixed_int_late, f.inst_int_clobbers(inst));
-        fixed_fp_late = PRegSet::union(fixed_fp_late, f.inst_fp_clobbers(inst));
-
-        // 2. Fixed register constraints
-        for (idx, operand) in inst_operands.iter().enumerate() {
-            let OperandConstraint::Fixed(fixed_reg) = operand.constraint else {
-                continue
-            };
-
-            // check if the fixed constraint is satisfiable:
-            //   fixed early operands conflict with eachother
-            //   fixed late operands conflict with eachother
-            //   fixed late uses conflict with fixed early operands
-            //     because we have to put it in the fixed spot before the instruction
-            //   fixed late defs conflict with fixed early defs
-            //     if the early def is used at all (local use or dom-slot save or phi-slot save)
-            let conflict = match (fixed_reg.class, operand.pos) {
-                (0, OperandPos::Early) => &mut fixed_int_early,
-                (1, OperandPos::Early) => &mut fixed_fp_early,
-                (0, OperandPos::Late) => &mut fixed_int_late,
-                (1, OperandPos::Late) => &mut fixed_fp_late,
-                _ => panic!("unhandled reg class")
-            };
-
-            assert!(!conflict.contains_preg(fixed_reg), "error: constraint not satisfiable");
-            conflict.add_preg(fixed_reg);
-
-            if operand.kind == OperandKind::Use && operand.pos == OperandPos::Late {
-                let conflict = match fixed_reg.class {
-                    0 => &mut fixed_int_early,
-                    1 => &mut fixed_fp_early,
-                    _ => panic!("unhandled reg class")
-                };
-
-                assert!(!conflict.contains_preg(fixed_reg), "error: constraint not satisfiable");
-                conflict.add_preg(fixed_reg);
-            }
-
-            if operand.kind == OperandKind::Def && operand.pos == OperandPos::Early {
-                let conflict = match fixed_reg.class {
-                    0 => &mut fixed_int_late,
-                    1 => &mut fixed_fp_late,
-                    _ => panic!("unhandled reg class")
-                };
-
-                assert!(!conflict.contains_preg(fixed_reg), "error: constraint not satisfiable");
-                conflict.add_preg(fixed_reg);
-            }
-
-            // if the operand constraint is already satisfied (use), bail out
-            if let Some(&preg) = ctx.preg_by_vreg.get(&operand.vreg) && preg == fixed_reg {
-                operand_assigns[idx] = Some(OperandLocation::Reg(preg));
-                continue
-            }
-
-            // spill and evict existing contents, if any
-            if let Some(&fixed_reg_contents) = ctx.vreg_by_preg.get(&fixed_reg) {
-                if let SpillResult::NewSpill(_, slot) = spill(&mut self.spill_slots, ctx, fixed_reg_contents) {
-                    block_edits.push(Edit::RegToStack {
-                        point,
-                        src: fixed_reg,
-                        dst: slot,
-                    })
-                }
-
-                _ = ctx.evict_preg(fixed_reg);
-            }
-
-            // if it's a def, we're done
-            if operand.kind == OperandKind::Def {
-                operand_assigns[idx] = Some(OperandLocation::Reg(fixed_reg));
-                continue
-            }
-
-            // move the value in
-            if let Some(&preg) = ctx.preg_by_vreg.get(&operand.vreg) {
-                block_edits.push(Edit::RegToReg { 
-                    point, 
-                    src: preg, 
-                    dst: fixed_reg, 
-                });
-
-                _ = ctx.evict_preg(preg);
-                ctx.assign(fixed_reg, operand.vreg);
-            }
-            else {
-                let Some(&slot) = ctx.stack.get(&operand.vreg) else {
-                    panic!("value missing")
-                };
-
-                block_edits.push(Edit::StackToReg {
-                    point,
-                    src: slot,
-                    dst: fixed_reg,
-                });
-
-                ctx.assign(fixed_reg, operand.vreg);
-            }
-
-            operand_assigns[idx] = Some(OperandLocation::Reg(fixed_reg));
-        }
-
-        // 3 and 4 must come before 5 and 6, since poor choices when allocating for 5 and 6 can make allocation fail
-        // e.g. suppose there's only two registers r0 and r1. an instruction clobbers r1 and has two operands
-        // an early reg-constrained use and a late reg-constrained use.
-        // If the early reg-constrained use is assigned to r0, then allocation fails
-        // Essentially, we are allocating everything in order of most to least restrictive:
-        //   fixed regs > conflicts with early and late assignments > 
-        //   conflicts with early assignments, conflicts with late assignments > spillable
-        //
-        // when we have a choice of register to assign, there's 4 categories
+        // When we have a choice of register to assign, there's 4 categories
         // 1. eligible pregs that aren't blocked by a clobber or a different operand
         // 2. preferred pregs (from machine definition) which are currently free
         // 3. free pregs
         // 4. preferred pregs
+        // TODO: remove (4) and incorporate MIN through local_uses
         // we greedily pick in order 2 > 3 > 4 > 1
-
-        struct PRegPreferences {
-            eligible: PRegSet,
-            preferred_free: PRegSet,
-            free: PRegSet,
-            preferred: PRegSet,
-        }
-
         fn compute_preg_preferences(
             class: u32, 
             machine: &MachineEnv, 
@@ -382,64 +254,131 @@ impl BasicAllocator {
                 eligible = PRegSet::minus(eligible, blocked_set);
             }
 
-            PRegPreferences { 
-                eligible, 
-                preferred_free: all_preferred.intersect(all_free).intersect(eligible), 
-                free: all_free.intersect(eligible), 
-                preferred: all_preferred.intersect(eligible) 
+            let mut prefs = [3; 32];
+            for free in all_free {
+                prefs[free.id as usize] -= 2;
             }
-        }
+            for preferred in all_preferred {
+                prefs[preferred.id as usize] -= 1;
+            }
 
-        fn pick_preg(preferences: &PRegPreferences) -> Option<PReg> {
-            preferences.preferred_free.first()
-                .or_else(|| preferences.free.first())
-                .or_else(|| preferences.preferred.first())
-                .or_else(|| preferences.eligible.first())
+            PRegPreferences { eligible, pref_val: prefs }
         }
         
+        // When we only have one register to assign, it is the only eligible one
+        fn fixed_preg_preference(
+            preg: PReg
+        ) -> PRegPreferences {
+            
+            PRegPreferences { 
+                eligible: PRegSet::singleton(preg),
+                pref_val: [0; 32]
+            }
+        }
 
-        // 3. Late reg-constrained uses
-        // 4. Early non-dead reg-constrained defs
+        // Pick a preg in greedy order, as described above
+        fn pick_preg(preferences: &PRegPreferences) -> Option<PReg> {
+            preferences.eligible.into_iter()
+                .min_by_key(|preg| preferences.pref_val[preg.id as usize])
+        }
+
+        // 1. Stack constraints
+        let point = BlockPoint(inst_idx as u32 * 2);
         for (idx, operand) in inst_operands.iter().enumerate() {
-            if !matches!(operand,
-                Operand { pos: OperandPos::Late, kind: OperandKind::Use, vreg, constraint: OperandConstraint::Reg }
-                | Operand { pos: OperandPos::Early, kind: OperandKind::Def, vreg, constraint: OperandConstraint::Reg }
-            ) { continue }
-
-            if operand.pos == OperandPos::Early && !early_def_used[idx] { continue }
-
-            let blocked = match operand.vreg.class {
-                0 => &mut [fixed_int_early, fixed_int_late],
-                1 => &mut [fixed_fp_early, fixed_fp_late],
-                _ => panic!("unhandled reg class")
-            };
-
-            let preg_preferences = compute_preg_preferences(
-                operand.vreg.class, 
-                &self.machine, 
-                blocked,
-                ctx
-            );
-
-            // if we are already in an eligible register, bail out
-            if let Some(&current_preg) = ctx.preg_by_vreg.get(&operand.vreg)
-                && preg_preferences.eligible.contains_preg(current_preg) {
-                    
-                for s in blocked {
-                    s.add_preg(current_preg);
-                }
-                operand_assigns[idx] = Some(OperandLocation::Reg(current_preg));
-                continue
+            if operand.constraint != OperandConstraint::Stack { continue }
+            
+            let spill_result = spill(&mut self.spill_slots, ctx, operand.vreg);
+            if let SpillResult::NewSpill(src, dst) = spill_result {
+                block_edits.push(Edit::RegToStack { point, src, dst })
             }
 
-            // otherwise, pick an eligible register and move the value into it
-            let Some(dst_preg) = pick_preg(&preg_preferences) else {
-                panic!("error: reg constraint is unsatisfiable")
+            let stack_slot = spill_result.spill_slot();
+            operand_assigns[idx] = Some(OperandLocation::Stack(stack_slot));
+        }
+
+        // sets to track which registers have been allocated for operands of this instruction
+        // and are thus blocked for further allocations. late sets are initialized with the clobber set
+        struct BlockedRegs {
+            int_early: PRegSet,
+            fp_early: PRegSet,
+            int_late: PRegSet,
+            fp_late: PRegSet
+        }
+
+        let mut blocked_regs = BlockedRegs {
+            int_early: PRegSet::empty(0),
+            fp_early: PRegSet::empty(1),
+            int_late: f.inst_int_clobbers(inst),
+            fp_late: f.inst_fp_clobbers(inst)
+        };
+        
+        // early operands conflict with eachother
+        // late operands conflict with eachother
+        // late uses conflict with early operands
+        //   because we have to put it in the fixed spot before the instruction
+        // late defs conflict with early defs
+        //   if the early def is used at all (local use or dom-slot save or phi-slot save)
+        // early reused uses conflict with late operands
+        //   because the operand reusing it must be a late def and must occupy the same reg
+        fn conflicts<'a>(
+            operand_idx: usize,
+            operand: &Operand,
+            blocked_regs: &'a mut BlockedRegs,
+            early_def_used: &[bool],
+            reused: &[bool],
+        ) -> SmallVec<[&'a mut PRegSet; 4]> {
+            let mut conflicts = smallvec![];
+            match (operand.vreg.class, operand.kind, operand.pos) {
+                (0, OperandKind::Use, OperandPos::Late) => {
+                    conflicts.extend([&mut blocked_regs.int_early, &mut blocked_regs.int_late])
+                },
+                (1, OperandKind::Use, OperandPos::Late) => {
+                    conflicts.extend([&mut blocked_regs.fp_early, &mut blocked_regs.fp_late])
+                },
+                (0, OperandKind::Def, OperandPos::Early) if early_def_used[operand_idx] => {
+                    conflicts.extend([&mut blocked_regs.int_early, &mut blocked_regs.int_late])
+                },
+                (1, OperandKind::Def, OperandPos::Early) if early_def_used[operand_idx] => {
+                    conflicts.extend([&mut blocked_regs.fp_early, &mut blocked_regs.fp_late])
+                },
+                (0, OperandKind::Use, OperandPos::Early) if reused[operand_idx] => {
+                    conflicts.extend([&mut blocked_regs.int_early, &mut blocked_regs.int_late])
+                },
+                (1, OperandKind::Use, OperandPos::Early) if reused[operand_idx] => {
+                    conflicts.extend([&mut blocked_regs.fp_early, &mut blocked_regs.fp_late])
+                },
+                (0, _, OperandPos::Early) => conflicts.push(&mut blocked_regs.int_early),
+                (1, _, OperandPos::Early) => conflicts.push(&mut blocked_regs.fp_early),
+                (0, _, OperandPos::Late) => conflicts.push(&mut blocked_regs.int_late),
+                (1, _, OperandPos::Late) => conflicts.push(&mut blocked_regs.fp_late),
+                _ => panic!("unhandled reg class")
+            }
+            
+            conflicts
+        }
+
+        fn assign_operand_to_preg(
+            operand: &Operand,
+            ctx: &mut AllocatorContext,
+            point: BlockPoint,
+            block_edits: &mut Vec<Edit>, 
+            spill_slots: &mut IndexVec<SpillSlotRef, SpillSlot>,
+            prefs: PRegPreferences,
+        ) -> PReg {
+            // if the operand constraint is already satisfied by current register (which means operand must be a use), 
+            // then bail out
+            if let Some(&preg) = ctx.preg_by_vreg.get(&operand.vreg) 
+                && prefs.eligible.contains_preg(preg) {
+                return preg
+            }
+
+            let Some(dst_preg) = pick_preg(&prefs) else {
+                panic!("error: constraint not satisfiable")
             };
 
             // spill and evict existing contents, if any
             if let Some(&dst_preg_contents) = ctx.vreg_by_preg.get(&dst_preg) {
-                if let SpillResult::NewSpill(_, slot) = spill(&mut self.spill_slots, ctx, dst_preg_contents) {
+                if let SpillResult::NewSpill(_, slot) = spill(spill_slots, ctx, dst_preg_contents) {
                     block_edits.push(Edit::RegToStack {
                         point,
                         src: dst_preg,
@@ -449,22 +388,21 @@ impl BasicAllocator {
 
                 _ = ctx.evict_preg(dst_preg);
             }
-            
+
             // if it's a def, we're done
             if operand.kind == OperandKind::Def {
-                operand_assigns[idx] = Some(OperandLocation::Reg(dst_preg));
-                continue
+                return dst_preg
             }
 
             // move the value in
-            if let Some(&current_preg) = ctx.preg_by_vreg.get(&operand.vreg) {
+            if let Some(&preg) = ctx.preg_by_vreg.get(&operand.vreg) {
                 block_edits.push(Edit::RegToReg { 
                     point, 
-                    src: current_preg, 
-                    dst: dst_preg 
+                    src: preg, 
+                    dst: dst_preg, 
                 });
 
-                _ = ctx.evict_preg(current_preg);
+                _ = ctx.evict_preg(preg);
                 ctx.assign(dst_preg, operand.vreg);
             }
             else {
@@ -481,11 +419,80 @@ impl BasicAllocator {
                 ctx.assign(dst_preg, operand.vreg);
             }
 
-            operand_assigns[idx] = Some(OperandLocation::Reg(dst_preg));
+            dst_preg
         }
 
-        // 5. Early reg-constrained uses + Early dead reg-constrained defs
-        // 6. Late reg-constrained defs
+        // 2. Fixed register constraints
+        for (idx, operand) in inst_operands.iter().enumerate() {
+            let OperandConstraint::Fixed(fixed_reg) = operand.constraint else {
+                continue
+            };
+
+            let conflicts = 
+                conflicts(idx, operand, &mut blocked_regs, &early_def_used, &reused);
+            for s in conflicts {
+                assert!(!s.contains_preg(fixed_reg), "error: constraint not satisfiable");
+                s.add_preg(fixed_reg);
+            }
+
+            let prefs = fixed_preg_preference(fixed_reg);
+
+            let assigned_preg = 
+                assign_operand_to_preg(operand, ctx, point, block_edits, &mut self.spill_slots,prefs);
+
+            assert!(assigned_preg == fixed_reg);
+            operand_assigns[idx] = Some(OperandLocation::Reg(fixed_reg));
+        }
+
+        // 3 and 4 must come before 5 and 6, since poor choices when allocating for 5 and 6 can make allocation fail
+        // e.g. suppose there's only two registers r0 and r1. an instruction clobbers r1 and has two operands
+        // an early reg-constrained use and a late reg-constrained use.
+        // If the early reg-constrained use is assigned to r0, then allocation fails
+        // Essentially, we are allocating everything in order of most to least restrictive:
+        //   fixed regs > conflicts with early and late assignments > 
+        //   conflicts with early assignments, conflicts with late assignments > spillable
+        
+
+        // 3. Late reg-constrained uses
+        // 4. Early non-dead reg-constrained defs / Early reused reg-constrained uses
+        for (idx, operand) in inst_operands.iter().enumerate() {
+            if !matches!(operand,
+                Operand { pos: OperandPos::Late, kind: OperandKind::Use, vreg, constraint: OperandConstraint::Reg }
+                | Operand { pos: OperandPos::Early, kind: OperandKind::Def, vreg, constraint: OperandConstraint::Reg }
+                | Operand { pos: OperandPos::Early, kind: OperandKind::Use, vreg, constraint: OperandConstraint::Reg }
+            ) { continue }
+
+            if operand.pos == OperandPos::Early && operand.kind == OperandKind::Def && !early_def_used[idx] { continue }
+            if operand.pos == OperandPos::Early && operand.kind == OperandKind::Use && !reused[idx] { continue }
+
+            let conflicts = 
+                conflicts(idx, operand, &mut blocked_regs, &early_def_used, &reused);
+            let conflicts_copy: SmallVec<[PRegSet; 4]> = conflicts.iter()
+                .map(|&x| x.clone())
+                .collect();
+
+            let prefs = compute_preg_preferences(
+                operand.vreg.class, 
+                &self.machine, 
+                &conflicts_copy,
+                ctx
+            );
+
+            let chosen_preg = 
+                assign_operand_to_preg(operand, ctx, point, block_edits, &mut self.spill_slots, prefs);
+            
+            for s in conflicts {
+                assert!(!s.contains_preg(chosen_preg), "preg was already allocated to a different operand");
+                s.add_preg(chosen_preg);
+            }
+            operand_assigns[idx] = Some(OperandLocation::Reg(chosen_preg));
+        }
+
+        // 5. Late reg-constrained defs
+        // 6. Early non-reused reg-constrained uses + Early dead reg-constrained defs
+        // TODO: when late def overlaps with early use, we might have to spill the early use. ideally, we somehow
+        // bias register preference to avoid this where possible, and we also need to ensure correct ordering
+        // (i.e. right now if def is processed, then use, then it won't generate a spill)
         for (idx, operand) in inst_operands.iter().enumerate() {
             if !matches!(operand,
                 Operand { pos: OperandPos::Early, kind: OperandKind::Use, vreg, constraint: OperandConstraint::Reg }
@@ -493,164 +500,71 @@ impl BasicAllocator {
                 | Operand { pos: OperandPos::Late, kind: OperandKind::Def, vreg, constraint: OperandConstraint::Reg }
             ) { continue }
 
-            let blocked = match (operand.pos, operand.vreg.class) {
-                (OperandPos::Early, 0) => &mut [fixed_int_early],
-                (OperandPos::Late, 0) => &mut [fixed_int_late],
-                (OperandPos::Early, 1) => &mut [fixed_fp_early],
-                (OperandPos::Late, 1) => &mut [fixed_fp_late],
-                _ => panic!("unhandled reg class")
-            };
+            let conflicts = 
+                conflicts(idx, operand, &mut blocked_regs, &early_def_used, &reused);
+            let conflicts_copied: SmallVec<[PRegSet; 4]> = conflicts.iter()
+                .map(|&x| x.clone()).collect();
 
-            let preg_preferences = compute_preg_preferences(
+            let prefs = compute_preg_preferences(
                 operand.vreg.class, 
                 &self.machine, 
-                blocked,
+                &conflicts_copied,
                 ctx
             );
 
-            // if we are already in an eligible register, bail out
-            if let Some(&current_preg) = ctx.preg_by_vreg.get(&operand.vreg)
-                && preg_preferences.eligible.contains_preg(current_preg) {
-                    
-                for s in blocked {
-                    s.add_preg(current_preg);
-                }
-                operand_assigns[idx] = Some(OperandLocation::Reg(current_preg));
-                continue
+            let chosen_preg = 
+                assign_operand_to_preg(operand, ctx, point, block_edits, &mut self.spill_slots, prefs);
+
+            for s in conflicts {
+                assert!(!s.contains_preg(chosen_preg), "preg was already allocated to a different operand");
+                s.add_preg(chosen_preg);
             }
-
-            // otherwise, pick an eligible register
-            let Some(dst_preg) = pick_preg(&preg_preferences) else {
-                panic!("error: reg constraint is unsatisfiable")
-            };
-
-            // spill and evict existing contents, if any
-            if let Some(&dst_preg_contents) = ctx.vreg_by_preg.get(&dst_preg) {
-                if let SpillResult::NewSpill(_, slot) = spill(&mut self.spill_slots, ctx, dst_preg_contents) {
-                    block_edits.push(Edit::RegToStack {
-                        point,
-                        src: dst_preg,
-                        dst: slot,
-                    })
-                }
-
-                _ = ctx.evict_preg(dst_preg);
-            }
-            
-            // if it's a def, we're done
-            if operand.kind == OperandKind::Def {
-                operand_assigns[idx] = Some(OperandLocation::Reg(dst_preg));
-                continue
-            }
-
-            // move the value in
-            if let Some(&current_preg) = ctx.preg_by_vreg.get(&operand.vreg) {
-                block_edits.push(Edit::RegToReg { 
-                    point, 
-                    src: current_preg, 
-                    dst: dst_preg 
-                });
-
-                _ = ctx.evict_preg(current_preg);
-                ctx.assign(dst_preg, operand.vreg);
-            }
-            else {
-                let Some(&slot) = ctx.stack.get(&operand.vreg) else {
-                    panic!("value missing")
-                };
-
-                block_edits.push(Edit::StackToReg {
-                    point,
-                    src: slot,
-                    dst: dst_preg,
-                });
-
-                ctx.assign(dst_preg, operand.vreg);
-            }
-
-            operand_assigns[idx] = Some(OperandLocation::Reg(dst_preg));
+            operand_assigns[idx] = Some(OperandLocation::Reg(chosen_preg));
         }
 
         // 7. Reuse / `Any` constraints. These are the least restrictive constraints, 
-        //    since we can always just rely on spilling
+        //    since we can always just rely on spilling. We also need to process `Reuse` after its target operand,
+        //    because we require that the pointee use operand has already been assigned a register
         for (idx, operand) in inst_operands.iter().enumerate() {
             if operand_assigns[idx].is_some() { continue }
             assert!(matches!(operand.constraint, OperandConstraint::Any | OperandConstraint::Reuse(_)));
 
-            let blocked = match (operand.pos, operand.vreg.class) {
-                (OperandPos::Early, 0) => &mut [fixed_int_early],
-                (OperandPos::Late, 0) => &mut [fixed_int_late],
-                (OperandPos::Early, 1) => &mut [fixed_fp_early],
-                (OperandPos::Late, 1) => &mut [fixed_fp_late],
-                _ => panic!("unhandled reg class")
-            };
+            // if we are reusing a different operand, only go to the effort of finding a new location for the original
+            // if it is still live after the instruction (i.e. only if local_uses has later elements; it's not a def, 
+            // so we don't need to save it to a phi-slot or a dom-slot)
+            if let OperandConstraint::Reuse(reuse_idx) = operand.constraint {
+                let Operand { 
+                    pos: OperandPos::Early, 
+                    kind: OperandKind::Use, 
+                    vreg, 
+                    constraint: OperandConstraint::Reg 
+                } = inst_operands[reuse_idx as usize] else {
+                    panic!("reuse operand target is invalid");
+                };
 
-            let preg_preferences = compute_preg_preferences(
+                let later_uses = ctx.local_uses[&vreg].range(
+                    (Bound::Excluded(&point), Bound::Unbounded)
+                );
+
+                if later_uses.next().is_none() {
+
+                }
+            }
+
+            let conflicts = 
+                conflicts(idx, operand, &mut blocked_regs, &early_def_used, &reused);
+            let conflicts_copied: SmallVec<[PRegSet; 4]> = conflicts.iter()
+                .map(|&x| x.clone())
+                .collect();
+
+            let prefs = compute_preg_preferences(
                 operand.vreg.class, 
                 &self.machine, 
-                blocked,
+                &conflicts_copied,
                 ctx
             );
 
-            // if we are already in an eligible register, bail out
-            if let Some(&current_preg) = ctx.preg_by_vreg.get(&operand.vreg)
-                && preg_preferences.eligible.contains_preg(current_preg) {
-                    
-                for s in blocked {
-                    s.add_preg(current_preg);
-                }
-                operand_assigns[idx] = Some(OperandLocation::Reg(current_preg));
-                continue
-            }
-
-            // otherwise, pick an eligible register
-            let Some(dst_preg) = pick_preg(&preg_preferences) else {
-                panic!("error: reg constraint is unsatisfiable")
-            };
-
-            // spill and evict existing contents, if any
-            if let Some(&dst_preg_contents) = ctx.vreg_by_preg.get(&dst_preg) {
-                if let SpillResult::NewSpill(_, slot) = spill(&mut self.spill_slots, ctx, dst_preg_contents) {
-                    block_edits.push(Edit::RegToStack {
-                        point,
-                        src: dst_preg,
-                        dst: slot,
-                    })
-                }
-
-                _ = ctx.evict_preg(dst_preg);
-            }
             
-            // if it's a def, we're done
-            if operand.kind == OperandKind::Def {
-                operand_assigns[idx] = Some(OperandLocation::Reg(dst_preg));
-                continue
-            }
-
-            // move the value in
-            if let Some(&current_preg) = ctx.preg_by_vreg.get(&operand.vreg) {
-                block_edits.push(Edit::RegToReg { 
-                    point, 
-                    src: current_preg, 
-                    dst: dst_preg 
-                });
-
-                _ = ctx.evict_preg(current_preg);
-                ctx.assign(dst_preg, operand.vreg);
-            }
-            else {
-                let Some(&slot) = ctx.stack.get(&operand.vreg) else {
-                    panic!("value missing")
-                };
-
-                block_edits.push(Edit::StackToReg {
-                    point,
-                    src: slot,
-                    dst: dst_preg,
-                });
-
-                ctx.assign(dst_preg, operand.vreg);
-            }
 
             operand_assigns[idx] = Some(OperandLocation::Reg(dst_preg));
         }

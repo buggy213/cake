@@ -43,6 +43,10 @@ impl PRegSet {
         PRegSet { class, bits: 0 }
     }
 
+    pub(super) fn singleton(preg: PReg) -> PRegSet {
+        PRegSet { class: preg.class, bits: 1 << preg.id }
+    }
+
     pub(super) fn add_preg(&mut self, preg: PReg) -> bool {
         assert!(preg.class == self.class);
 
@@ -96,6 +100,44 @@ impl PRegSet {
         let ctz = self.bits.trailing_zeros();
         if ctz >= 32 { return None }
         Some(PReg { class: self.class, id: ctz })
+    }
+}
+
+struct PRegSetIter {
+    current_bit: Option<u32>,
+    set: PRegSet,
+}
+
+impl IntoIterator for PRegSet {
+    type Item = PReg;
+
+    type IntoIter = PRegSetIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        todo!()
+    }
+}
+
+impl Iterator for PRegSetIter {
+    type Item = PReg;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(current_bit) = self.current_bit {
+            // all 1's from current_bit down to zero (both ends inclusive)
+            let mask = (1 << (current_bit + 1)) - 1;
+            let masked = self.set.bits & !mask;
+            self.current_bit = Some(masked.trailing_zeros());
+        }
+        else {
+            self.current_bit = Some(self.set.bits.trailing_zeros());
+        }
+
+        if self.current_bit == Some(32) { return None }
+
+        Some(PReg {
+            class: self.set.class,
+            id: self.current_bit.unwrap()
+        })
     }
 }
 
