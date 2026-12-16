@@ -181,6 +181,12 @@ pub(crate) struct Operand {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct BlockPoint(u32);
 
+impl BlockPoint {
+    pub(super) fn next_inst(self) -> BlockPoint {
+        BlockPoint(self.0 + 2 - self.0 % 2)
+    }
+}
+
 /// A regalloc-induced move between one location and another. 
 /// Regalloc is guaranteed not to produce memory-to-memory moves
 #[derive(Clone)]
